@@ -1,228 +1,75 @@
 import "server-only";
-import type { LokiStream, PrometheusVector } from "@/lib/grafana";
-import type { Span, TraceSummary } from "@/lib/tempo";
+import type { LogLine, Point, RequestSummary, Span, Traffic } from "@/lib/telemetry";
 
-// Demo mode: without Grafana Cloud credentials (the public Vercel deployment)
-// every query is answered from here instead of the network. The numbers are
-// generated, but shaped like the real Prometheus/Loki/Tempo responses, so the
-// whole UI — charts, alerts, log viewer, trace waterfall — runs unchanged.
-//
-// Values are a smooth function of time plus a per-service seed: reloading
-// shows a plausible, slowly moving picture instead of random noise.
+/* Ayar yapılmadan açılan yerel demo için uydurma veriler. Aynı girdi hep aynı sayıyı verir. */
 
-export const DEMO_SERVICES = ["gastroflow", "kidsacademy", "receiptflow", "testmetrix"];
-
-type Profile = { rps: number; errorRatio: number; p50: number; routes: string[]; outbound: string[] };
-
-const PROFILES: Record<string, Profile> = {
-  gastroflow: { rps: 2.4, errorRatio: 0.012, p50: 85, routes: ["GET /pos", "POST /api/orders", "GET /kitchen", "GET /m"], outbound: ["postgres", "GET qr-menu"] },
-  kidsacademy: { rps: 0.6, errorRatio: 0.004, p50: 120, routes: ["GET /", "GET /veli/[slug]", "POST /api/veli/login", "GET /admin"], outbound: ["supabase rest", "supabase storage"] },
-  // Deliberately unhealthy so the alerts page has something to show.
-  receiptflow: { rps: 0.3, errorRatio: 0.09, p50: 950, routes: ["POST /api/receipts", "GET /receipts", "GET /"], outbound: ["POST ai/vision", "postgres"] },
-  testmetrix: { rps: 1.1, errorRatio: 0.006, p50: 140, routes: ["GET /", "POST /api/exams", "GET /exams/[id]/report", "GET /folders"], outbound: ["postgres", "POST resend"] },
+const ROUTES: Record<string, string[]> = {
+  auth: ["GET /login", "POST /api/auth/[...all]", "GET /api/auth/oauth2/userinfo"],
+  gate: ["GET /", "GET /gate/login", "GET /gate/callback"],
+  api: ["GET /api/notes", "POST /api/notes", "GET /api/public/announcements"],
+  web: ["GET /", "GET /notes", "GET /announcements"],
 };
+const routesOf = (project: string) => ROUTES[project] ?? ROUTES.web;
 
-function seedOf(text: string) {
-  let h = 2166136261;
-  for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
-  // Final avalanche (murmur3 fmix32) so neighbouring inputs like "x-1"/"x-2"
-  // don't produce neighbouring outputs.
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967295;
+function random(seed: string) {
+  let hash = 2166136261;
+  for (const letter of seed) hash = Math.imul(hash ^ letter.charCodeAt(0), 16777619);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  return ((hash ^ (hash >>> 13)) >>> 0) / 4294967296;
 }
 
-/** Smooth daily curve with a little per-series wobble, always > 0. */
-function wave(seed: number, t: number) {
-  const day = Math.sin((t / 86400) * 2 * Math.PI - 1.2) * 0.35;
-  const wobble = Math.sin(t / 700 + seed * 40) * 0.12 + Math.sin(t / 173 + seed * 9) * 0.06;
-  return Math.max(0.05, 1 + day + wobble);
-}
-
-function serviceOf(query: string) {
-  return /service(?:_name)?="([^"]+)"/.exec(query)?.[1];
-}
-
-/** Turns a PromQL expression from metrics-schema.ts into a number at time t. */
-function valueFor(query: string, service: string, label: string, t: number) {
-  const profile = PROFILES[service] ?? PROFILES.testmetrix;
-  const seed = seedOf(service + label);
-
-  if (query.startsWith("time() -")) return 20 + seed * 90; // freshness, seconds
-
-  const quantile = /histogram_quantile\(([\d.]+)/.exec(query)?.[1];
-  if (quantile) {
-    const q = Number(quantile);
-    const tail = q >= 0.99 ? 4.2 : q >= 0.95 ? 2.6 : 1;
-    return profile.p50 * tail * wave(seed, t) * (label ? 0.6 + seed : 1);
-  }
-
-  const client = query.includes("SPAN_KIND_CLIENT");
-  let rps = profile.rps * (client ? 0.7 : 1) * wave(seed, t);
-  if (label) rps *= 0.15 + seed * 0.5;
-  if (query.includes("STATUS_CODE_ERROR")) rps *= profile.errorRatio * (1 + Math.sin(t / 900 + seed * 7));
-  return rps;
-}
-
-function seriesFor(query: string) {
-  const service = serviceOf(query);
-  const services = service ? [service] : DEMO_SERVICES;
-  const grouped = /by \((?:le, )?span_name\)/.test(query);
-  return services.flatMap((s) => {
-    const profile = PROFILES[s] ?? PROFILES.testmetrix;
-    const labels = grouped ? (query.includes("SPAN_KIND_CLIENT") ? profile.outbound : profile.routes) : [""];
-    return labels.map((label) => ({ service: s, label }));
+function wave(seed: string, minutes: number, base: number): Point[] {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  return Array.from({ length: 120 }, (_, i) => {
+    const time = now - ((119 - i) * minutes * 60_000) / 119;
+    return { time, value: base * (1 + 0.4 * Math.sin(i / 14 + random(seed) * 6) + 0.25 * random(`${seed}${i}`)) };
   });
 }
 
-function metricLabels(service: string, label: string): Record<string, string> {
-  return label ? { service, span_name: label } : { service };
-}
+const total = (points: Point[], minutes: number) => (points.reduce((sum, point) => sum + point.value, 0) / points.length) * minutes;
 
-export function demoQuery(query: string): PrometheusVector {
-  const t = Date.now() / 1000;
+export function demoTraffic(project: string, minutes: number): Traffic {
+  const requestSeries = wave(`${project}r`, minutes, 4 + random(project) * 8);
+  const errorSeries = requestSeries.map(({ time }, i) => ({ time, value: random(`${project}e${i}`) > 0.93 ? 1 : 0 }));
+  const latencySeries = wave(`${project}l`, minutes, 120 + random(project) * 120);
+  const requests = Math.round(total(requestSeries, minutes));
+  const errors = Math.round(total(errorSeries, minutes));
   return {
-    status: "success",
-    data: {
-      resultType: "vector",
-      result: seriesFor(query).map(({ service, label }) => ({
-        metric: metricLabels(service, label),
-        value: [t, String(valueFor(query, service, label, t))],
-      })),
-    },
+    requests, errors, p50: latencySeries[60].value * 0.4, p95: latencySeries[60].value, requestSeries, errorSeries, latencySeries,
+    routes: routesOf(project).map((name, i) => ({ name, requests: Math.round(requests * [0.55, 0.3, 0.15][i]), errors: i === 1 ? errors : 0 })),
   };
 }
 
-// Upper bound on points per series, whatever range/step the caller asks for.
-export const MAX_DEMO_POINTS = 2000;
+const requestId = (project: string, i: number) => [0, 1, 2, 3].map((part) => Math.floor(random(`${project}${i}${part}`) * 0xffffffff).toString(16).padStart(8, "0")).join("");
+const hasFailed = (project: string, i: number) => random(`${project}f${i}`) > 0.85;
 
-export function demoQueryRange(query: string, { start, end, step }: { start: number; end: number; step: string }): PrometheusVector {
-  const unit = step.endsWith("h") ? 3600 : step.endsWith("m") ? 60 : 1;
-  const requested = Math.max(15, parseInt(step, 10) * unit || 30);
-  // Widen the step instead of truncating, so the whole range stays covered.
-  const span = Number.isFinite(end - start) ? Math.max(0, end - start) : 0;
-  const stepSeconds = Math.max(requested, Math.ceil(span / (MAX_DEMO_POINTS - 1)));
-  const count = Math.min(MAX_DEMO_POINTS, Math.floor(span / stepSeconds) + 1);
-  return {
-    status: "success",
-    data: {
-      resultType: "matrix",
-      result: seriesFor(query).map(({ service, label }) => {
-        const values: Array<[number, string]> = [];
-        for (let i = 0; i < count; i++) {
-          const t = start + i * stepSeconds;
-          values.push([t, String(valueFor(query, service, label, t))]);
-        }
-        return { metric: metricLabels(service, label), values };
-      }),
-    },
-  };
+export function demoRequests(project: string, minutes: number, errorsOnly: boolean): RequestSummary[] {
+  return Array.from({ length: 40 }, (_, i) => i).filter((i) => !errorsOnly || hasFailed(project, i)).slice(0, 20).map((i) => ({
+    id: requestId(project, i), name: routesOf(project)[i % 3], startedAt: new Date(Date.now() - (i * minutes * 60_000) / 45), durationMs: 40 + random(`${project}d${i}`) * 400,
+  }));
 }
 
-export function demoMetricNames() {
-  return [
-    "traces_spanmetrics_calls_total",
-    "traces_spanmetrics_latency_bucket",
-    "traces_spanmetrics_latency_count",
-    "traces_spanmetrics_latency_sum",
-    "traces_spanmetrics_size_total",
-  ];
+export function demoRequest(id: string): Span[] {
+  const total = 60 + random(id) * 400;
+  const span = (spanId: string, parentId: string | null, name: string, start: number, duration: number): Span =>
+    ({ id: spanId, parentId, name, startMs: start * total, durationMs: duration * total, isError: false, attributes: { "demo": "evet" } });
+  return [span("a", null, "GET /notes", 0, 1), span("b", "a", "resolve page components", 0.02, 0.1), span("c", "a", "fetch GET api /api/notes", 0.15, 0.6), span("d", "a", "render route (app) /notes", 0.78, 0.2)];
 }
 
-const LOG_TEMPLATES: Array<[string, string]> = [
-  ["INFO", "request completed method=GET status=200"],
-  ["INFO", "session refreshed"],
-  ["INFO", "cache miss, loaded from database"],
-  ["WARN", "slow query took 840ms"],
-  ["WARN", "retrying upstream request (attempt 2)"],
-  ["ERROR", "upstream timeout after 10000ms"],
-  ["DEBUG", "rendered page in 42ms"],
-];
-
-export function demoLogs(query: string, { minutes = 60, limit = 100 }: { minutes?: number; limit?: number }): LokiStream[] {
-  const service = serviceOf(query) ?? DEMO_SERVICES[0];
-  const level = /severity_text = `(\w+)`/.exec(query)?.[1];
-  const search = /\|= `([^`]*)`/.exec(query)?.[1]?.toLowerCase();
-  const profile = PROFILES[service] ?? PROFILES.testmetrix;
-  const now = Date.now();
-  const byLevel = new Map<string, Array<[string, string]>>();
-
-  for (let i = 0; i < 400 && [...byLevel.values()].flat().length < limit; i++) {
-    const at = now - i * ((minutes * 60_000) / 400);
-    const r = seedOf(`${service}${Math.floor(at / 60_000)}${i}`);
-    const [severity, text] = LOG_TEMPLATES[Math.floor(r * LOG_TEMPLATES.length)];
-    if (severity === "ERROR" && r > profile.errorRatio * 40) continue;
-    if (level && severity !== level) continue;
-    const route = profile.routes[i % profile.routes.length];
-    const line = `${text} route="${route}" trace_id=${Math.floor(r * 1e16).toString(16).padStart(16, "0")}`;
-    if (search && !line.toLowerCase().includes(search)) continue;
-    const list = byLevel.get(severity) ?? [];
-    list.push([String(Math.round(at * 1e6)), line]);
-    byLevel.set(severity, list);
-  }
-
-  return [...byLevel].map(([severity, values]) => ({ stream: { service_name: service, severity_text: severity }, values }));
-}
-
-function traceId(service: string, i: number) {
-  return Array.from({ length: 4 }, (_, k) => Math.floor(seedOf(`${service}-${i}-${k}`) * 0xffffffff).toString(16).padStart(8, "0")).join("");
-}
-
-/** The i-th demo trace of a service; list and detail views both read from here. */
-function traceAt(service: string, i: number) {
-  const profile = PROFILES[service] ?? PROFILES.testmetrix;
-  const r = seedOf(`${service}-${i}`);
-  return {
-    id: traceId(service, i),
-    route: profile.routes[i % profile.routes.length],
-    failed: r < profile.errorRatio * 4,
-    durationMs: Math.round(profile.p50 * (0.4 + r * r * 5)),
-  };
-}
-
-const TRACES_PER_SERVICE = 200;
-
-export function demoTraces({ service, minutes, minDurationMs, errorsOnly, limit = 20 }: {
-  service: string; minutes: number; minDurationMs?: number; errorsOnly?: boolean; limit?: number;
-}): TraceSummary[] {
-  const now = Date.now();
-  const traces: TraceSummary[] = [];
-  for (let i = 0; i < TRACES_PER_SERVICE && traces.length < limit; i++) {
-    const trace = traceAt(service, i);
-    if (errorsOnly && !trace.failed) continue;
-    if (minDurationMs && trace.durationMs < minDurationMs) continue;
-    traces.push({
-      traceID: trace.id,
-      rootServiceName: service,
-      rootTraceName: trace.route,
-      startTimeUnixNano: String((now - i * ((minutes * 60_000) / TRACES_PER_SERVICE)) * 1e6),
-      durationMs: trace.durationMs,
-    });
-  }
-  return traces;
-}
-
-export function demoTrace(id: string): Span[] {
-  let service = DEMO_SERVICES[0];
-  let trace = traceAt(service, 0);
-  for (const s of DEMO_SERVICES) {
-    for (let i = 0; i < TRACES_PER_SERVICE; i++) {
-      if (traceId(s, i) === id) { service = s; trace = traceAt(s, i); }
-    }
-  }
-  const profile = PROFILES[service] ?? PROFILES.testmetrix;
-  const total = trace.durationMs;
-  const start = Date.now() - 60_000;
-  const span = (spanId: string, name: string, offset: number, duration: number, extra: Partial<Span> = {}): Span => ({
-    spanId, name, serviceName: service, kind: "INTERNAL", startMs: start + offset, durationMs: duration, isError: false, attributes: {}, ...extra,
+export function demoLogs(project: string, minutes: number): LogLine[] {
+  return Array.from({ length: 12 }, (_, i) => {
+    const level = random(`${project}g${i}`) > 0.8 ? "ERROR" : "INFO";
+    return { time: new Date(Date.now() - (i * minutes * 60_000) / 14), level, text: `${routesOf(project)[i % 3]} ${level === "ERROR" ? "cevap alınamadı" : "tamamlandı"}` };
   });
-  return [
-    span("a1", trace.route, 0, total, { kind: "SERVER", isError: trace.failed, attributes: { "http.route": trace.route, "http.status_code": trace.failed ? "500" : "200" } }),
-    span("b2", "auth.session", 2, total * 0.08, { parentSpanId: "a1" }),
-    span("c3", profile.outbound[0], total * 0.12, total * 0.45, { parentSpanId: "a1", kind: "CLIENT", isError: trace.failed, attributes: { "db.system": "postgresql" } }),
-    span("d4", "render", total * 0.6, total * 0.35, { parentSpanId: "a1" }),
-  ];
 }
+
+/** Demo veritabanını son 30 günün kontrolleriyle doldurur. */
+export const DEMO_SEED = `
+  insert into checks (project, ok, latency_ms, checked_at)
+  select project, not (project = 'api' and time between now() - interval '9 days 2 hours' and now() - interval '9 days'),
+         60 + (abs(hashtext(project || time::text)) % 180), time
+  from unnest(array['auth', 'gate', 'api', 'web']) as project,
+       generate_series(now() - interval '29 days', now() - interval '5 minutes', interval '15 minutes') as time;
+  insert into incidents (project, reason, started_at, ended_at) values
+    ('api', 'HTTP 503 döndü', now() - interval '9 days 2 hours', now() - interval '9 days'),
+    ('web', '10 saniyede cevap gelmedi', now() - interval '41 days', now() - interval '41 days' + interval '20 minutes');`;
