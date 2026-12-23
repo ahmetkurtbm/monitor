@@ -72,4 +72,8 @@ export const DEMO_SEED = `
        generate_series(now() - interval '29 days', now() - interval '5 minutes', interval '15 minutes') as time;
   insert into incidents (project, reason, started_at, ended_at) values
     ('api', 'HTTP 503 döndü', now() - interval '9 days 2 hours', now() - interval '9 days'),
-    ('web', '10 saniyede cevap gelmedi', now() - interval '41 days', now() - interval '41 days' + interval '20 minutes');`;
+    ('web', '10 saniyede cevap gelmedi', now() - interval '41 days', now() - interval '41 days' + interval '20 minutes');
+  insert into backups (sources, copies, problems, created_at)
+  select '[{"name":"auth","tables":14,"rows":320,"bytes":48200},{"name":"monitor","tables":4,"rows":11540,"bytes":212000}]', '["GitHub","Cloudflare R2"]',
+         case when day = 6 then '["auth: yedek alınamadı (bağlantı kurulamadı)"]'::jsonb else '[]' end, now() - make_interval(days => day, hours => 5)
+  from generate_series(0, 13) as day;`;

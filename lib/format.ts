@@ -9,6 +9,10 @@ export function formatMs(ms: number) {
   return ms >= 1000 ? `${formatNumber(ms / 1000)} sn` : `${Math.round(ms)} ms`;
 }
 
+export function formatBytes(bytes: number) {
+  return bytes >= 1024 * 1024 ? `${formatNumber(bytes / 1024 / 1024)} MB` : `${formatNumber(Math.ceil(bytes / 1024))} KB`;
+}
+
 /** İki an arasındaki süre: "12 dakika", "3 saat 5 dakika", "2 gün 4 saat" */
 export function formatDuration(from: Date, to: Date) {
   const minutes = Math.max(1, Math.round((to.getTime() - from.getTime()) / 60_000));

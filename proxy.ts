@@ -3,8 +3,8 @@ import { MONITOR_URL, isDemoMode, missingSettings } from "@/lib/config";
 import { cookieOptions } from "@/lib/sealed";
 import { SESSION_COOKIE, readSession, refreshSession, sealSession } from "@/lib/session";
 
-/** Tasarım dosyaları, /health ve yalnızca Vercel zamanlayıcısının çağırdığı /api/check dışında her adres. */
-export const config = { matcher: "/((?!_next/static/|icon\\.svg$|health$|api/check$).*)" };
+/** Tasarım dosyaları, /health, yalnızca Vercel zamanlayıcısının çağırdığı /api/check ve kimliği kendisi doğrulayan /api/backup dışında her adres. */
+export const config = { matcher: "/((?!_next/static/|icon\\.svg$|health$|api/check$|api/backup$).*)" };
 
 /** Giriş yapmadan açılan sayfalar */
 const OPEN_PAGES = ["/login", "/callback", "/logout", "/signed-out", "/login-error", "/denied"];

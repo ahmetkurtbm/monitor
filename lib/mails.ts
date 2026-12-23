@@ -18,16 +18,16 @@ export async function sendIncidentMails() {
 
   const fixed = await claim("up_mail_at", "ended_at > now() - interval '1 day'");
   await send(fixed, "up_mail_at", {
-    title: `${names(fixed)} yeniden çalışıyor`,
-    text: "Sorun düzeldi, kontroller yeniden başarılı.",
-    details: fixed.map((row) => [row.project, `${formatDuration(row.started_at, row.ended_at!)} çalışmadı`]),
+    title: `${names(fixed)}: sorun düzeldi`,
+    text: "Son kontrol sorunsuz geçti.",
+    details: fixed.map((row) => [row.project, `${formatDuration(row.started_at, row.ended_at!)} sürdü`]),
   });
 
   // Haber verilemeden düzelen olay için ayrıca "çalışmıyor" e-postası atılmaz.
-  const broken = await claim("down_mail_at", "ended_at is null and started_at > now() - interval '1 day'");
+  const broken = await claim("down_mail_at", "ended_at is null and reason_at > now() - interval '1 day'");
   await send(broken, "down_mail_at", {
-    title: `${names(broken)} çalışmıyor`,
-    text: "Son kontrolde cevap alınamadı. Düzelince yeniden haber veririz.",
+    title: `${names(broken)}: sorun var`,
+    text: "Son kontrolde sorun görüldü. Düzelince yeniden haber veririz.",
     details: broken.flatMap((row): [string, string][] => [[row.project, row.reason], ["Başlangıç", formatDate(row.started_at)]]),
     warning: true,
   });

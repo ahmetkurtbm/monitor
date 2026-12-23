@@ -15,6 +15,7 @@ Projeler Vercel'de sürekli açık durmadığı için monitor ölçümleri onlar
 | --- | --- |
 | `/` | Her projenin şu anki durumu ve son 30 günü |
 | `/incidents` | Ne zaman bozuldu, neden, ne kadar sürdü |
+| `/backups` | Son yedekler, içlerinde ne olduğu ve varsa sorunları |
 | `/projects/<ad>` | Cevap süresi, istekler, hatalar, son istekler, loglar |
 | `/health` | monitor ayakta mı? (herkese açık) |
 
@@ -22,6 +23,7 @@ Projeler Vercel'de sürekli açık durmadığı için monitor ölçümleri onlar
 
 - **Kontrol:** Vercel 15 dakikada bir `app/api/check` fonksiyonunu çalıştırır (`vercel.json`). Ücretsiz planda 15 dakikaya kadar gecikebilir; bir arıza en geç yarım saat içinde fark edilir. Başarısız kontrol 5 saniye sonra bir kez tekrarlanır.
 - **E-posta:** Bozulunca bir, düzelince bir tane gider. Gönderilemezse sonraki kontrolde yeniden denenir.
+- **Yedekler:** `backup` deposu her gece sonucunu `/api/backup` adresine yazar. Ortak şifre yoktur; isteğin o deponun `main` dalından geldiğini GitHub imzalar, monitor doğrular. Yedekte sorun varsa ya da 48 saat yedek gelmezse olay açılır.
 - **Giriş:** monitor gate'in arkasında değildir, doğrudan `auth` ile girer. Böylece gate çökünce de panel açılır. auth çökünce yeni giriş yapılamaz ama e-posta yine gelir.
 - **Kayıtlar:** Kontroller 90 gün saklanır, olaylar silinmez.
 
@@ -50,6 +52,7 @@ Ayar olmadan örnek veriyle ve demo yöneticiyle açılır.
 | `SESSION_SECRET` | En az 32 karakter, yalnızca monitor bilir |
 | `DATABASE_URL` | PostgreSQL (canlıda Neon). Tablolar yayında kendiliğinden kurulur |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ALERT_EMAIL` | Haber e-postası (alıcılar virgülle ayrılır). Boşsa e-posta gitmez |
+| `BACKUP_REPO` | Yedekleri alan GitHub deposu (`kullanici/backup`). Boşsa yedekler izlenmez |
 | `GRAFANA_PROM_URL/USER`, `GRAFANA_LOKI_URL/USER`, `GRAFANA_TEMPO_URL/USER`, `GRAFANA_API_TOKEN` | Grafana Cloud, yalnızca okuma. Boşsa istek ölçümleri görünmez |
 
 Canlıda zorunlu bir ayar eksikse panel 503 döner.

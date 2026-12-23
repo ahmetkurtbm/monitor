@@ -30,6 +30,7 @@ afterAll(() => { server.close(); });
 beforeEach(async () => {
   await query("delete from incidents");
   await query("delete from checks");
+  await query("delete from backups");
   sendMail.mockReset().mockResolvedValue(undefined);
   status = 200;
   hits = 0;
@@ -57,7 +58,7 @@ describe("kontroller", () => {
     status = 200;
     await check();
     await check();
-    expect(subjects()).toEqual(["api çalışmıyor", "api yeniden çalışıyor"]);
+    expect(subjects()).toEqual(["api: sorun var", "api: sorun düzeldi"]);
     expect(sendMail.mock.calls[0][0].to).toEqual(["a@example.com", "b@example.com"]);
     expect(await query("select 1 from incidents where ended_at is null")).toEqual([]);
   });
@@ -82,7 +83,7 @@ describe("kontroller", () => {
     sendMail.mockRejectedValueOnce(new Error("bağlantı yok"));
     await check();
     await check();
-    expect(subjects()).toEqual(["api çalışmıyor", "api çalışmıyor"]);
+    expect(subjects()).toEqual(["api: sorun var", "api: sorun var"]);
   });
 
   it("art arda gelen isteklerde ikinci kez çalışmaz", async () => {
@@ -90,6 +91,76 @@ describe("kontroller", () => {
     expect((await Promise.all([runChecks(), runChecks()])).sort()).toEqual([false, true]);
     expect(await runChecks()).toBe(false);
     expect(hits).toBe(1);
+  });
+});
+
+describe("yedekler", () => {
+  const report = { sources: [{ name: "auth", tables: 14, rows: 3, bytes: 100 }], copies: ["GitHub"], problems: [] as string[] };
+  const reasons = () => query("select project, reason from incidents where ended_at is null");
+
+  it("sorunlu yedekte olay açar, sorunsuz yedekte kapatır", async () => {
+    const { saveBackup } = await import("@/lib/backups");
+    await check();
+    expect(await reasons()).toEqual([]);
+    await saveBackup({ ...report, problems: ["auth: yedek alınamadı"] });
+    await check();
+    expect(await reasons()).toEqual([{ project: "backup", reason: "auth: yedek alınamadı" }]);
+    await saveBackup(report);
+    await check();
+    expect(subjects()).toEqual(["backup: sorun var", "backup: sorun düzeldi"]);
+  });
+
+  it("sorun sürerken nedeni değişirse yeniden haber verir", async () => {
+    const { saveBackup } = await import("@/lib/backups");
+    await saveBackup({ ...report, problems: ["ikinci depoya konamadı"] });
+    await check();
+    await check();
+    await query("update incidents set started_at = now() - interval '3 days', reason_at = now() - interval '3 days'");
+    await saveBackup({ ...report, problems: ["auth: kayıtlar azaldı"] });
+    await check();
+    await check();
+    expect(subjects()).toEqual(["backup: sorun var", "backup: sorun var"]);
+    expect(await reasons()).toEqual([{ project: "backup", reason: "auth: kayıtlar azaldı" }]);
+  });
+
+  it("yedek gecikince olay açar", async () => {
+    const { saveBackup } = await import("@/lib/backups");
+    await saveBackup(report);
+    await query("update backups set created_at = now() - interval '49 hours'");
+    await check();
+    expect(await reasons()).toEqual([{ project: "backup", reason: "48 saattir yedek alınmadı" }]);
+  });
+
+  it("yalnızca backup deposunun main dalından gelen imzalı isteği kabul eder", async () => {
+    const { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } = await import("jose");
+    const { isFromBackup } = await import("@/lib/backups");
+    const { MONITOR_URL } = await import("@/lib/config");
+    vi.stubEnv("BACKUP_REPO", "ben/backup");
+    const real = await generateKeyPair("RS256");
+    const fake = await generateKeyPair("RS256");
+    const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(real.publicKey)), alg: "RS256" }] });
+    const good = { repository: "ben/backup", ref: "refs/heads/main", iss: "https://token.actions.githubusercontent.com", aud: MONITOR_URL };
+    const send = async (claims: object, key = real.privateKey, exp = "5m") =>
+      isFromBackup(`Bearer ${await new SignJWT({ ...good, ...claims }).setProtectedHeader({ alg: "RS256" }).setExpirationTime(exp).sign(key)}`, keys);
+
+    expect(await send({})).toBe(true);
+    expect(await send({ repository: "baskasi/backup" })).toBe(false);
+    expect(await send({ ref: "refs/heads/deneme" })).toBe(false);
+    expect(await send({ aud: "https://baska.example" })).toBe(false);
+    expect(await send({ iss: "https://evil.example" })).toBe(false);
+    expect(await send({}, fake.privateKey)).toBe(false);
+    expect(await send({}, real.privateKey, "-1m")).toBe(false);
+    expect(await isFromBackup(null, keys)).toBe(false);
+    vi.stubEnv("BACKUP_REPO", "");
+    expect(await send({})).toBe(false);
+  });
+
+  it("bozuk raporu kabul etmez", async () => {
+    const { parseReport } = await import("@/lib/backups");
+    expect(parseReport(report)).toEqual(report);
+    for (const bad of [null, "x", {}, { ...report, problems: [1] }, { ...report, sources: [{ name: "a", tables: -1, rows: 0, bytes: 0 }] }, { ...report, copies: Array(51).fill("a") }]) {
+      expect(parseReport(bad)).toBeNull();
+    }
   });
 });
 

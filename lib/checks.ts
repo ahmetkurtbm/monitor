@@ -1,5 +1,6 @@
 import "server-only";
-import { projects, type Project } from "@/lib/config";
+import { backupProblem, listBackups } from "@/lib/backups";
+import { hasBackup, projects, type Project } from "@/lib/config";
 import { query } from "@/lib/db";
 import { sendIncidentMails } from "@/lib/mails";
 
@@ -26,6 +27,7 @@ export async function runChecks({ retryAfterMs = RETRY_AFTER_MS } = {}): Promise
     await saveResult(project.name, result);
   }));
 
+  if (hasBackup()) await saveState("backup", backupProblem((await listBackups(1))[0]), { mailOnNewReason: true });
   await sendIncidentMails();
   await query("delete from checks where checked_at < now() - make_interval(days => $1)", [KEEP_DAYS]);
   return true;
@@ -45,6 +47,14 @@ export async function checkOnce({ healthUrl }: Project): Promise<CheckResult> {
 
 export async function saveResult(project: string, { ok, latencyMs, error }: CheckResult) {
   await query("insert into checks (project, ok, latency_ms, error) values ($1, $2, $3, $4)", [project, ok, latencyMs, error]);
-  if (ok) await query("update incidents set ended_at = now() where project = $1 and ended_at is null", [project]);
-  else await query("insert into incidents (project, reason) values ($1, $2) on conflict (project) where ended_at is null do nothing", [project, error]);
+  await saveState(project, ok ? null : error);
+}
+
+/** Sorun varsa olay açar, yoksa açık olayı kapatır. Yedekte neden değişirse yeniden haber verilir: eski bir sorun yenisini gizlemesin. */
+async function saveState(project: string, problem: string | null, { mailOnNewReason = false } = {}) {
+  if (problem === null) await query("update incidents set ended_at = now() where project = $1 and ended_at is null", [project]);
+  else await query(
+    `insert into incidents (project, reason) values ($1, $2) on conflict (project) where ended_at is null
+     do update set reason = excluded.reason, reason_at = now(), down_mail_at = null where $3 and incidents.reason <> excluded.reason`,
+    [project, problem, mailOnNewReason]);
 }

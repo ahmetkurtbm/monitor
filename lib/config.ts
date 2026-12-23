@@ -32,6 +32,10 @@ export const projects: Project[] = candidates
 
 export const findProject = (name: string) => projects.find((project) => project.name === name);
 
+/** Yedekleri alan GitHub deposu, ör. "kullanici/backup". Boşsa yedekler izlenmez. */
+export const backupRepo = () => process.env.BACKUP_REPO?.trim() || undefined;
+export const hasBackup = () => Boolean(backupRepo()) || isDemoMode();
+
 export function sessionSecret() {
   const value = process.env.SESSION_SECRET?.trim();
   if (value && value.length >= 32) return value;
