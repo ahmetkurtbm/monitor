@@ -17,7 +17,7 @@ export default async function BackupsPage() {
   return (
     <>
       <PageHead title={!last ? "Henüz yedek alınmadı" : problem ? "Yedekte sorun var" : "Yedekler tamam"}>
-        {last && <>Son yedek: {formatDate(last.createdAt)}. </>}Veritabanları her gece yedeklenir.
+        {last && <>Son yedek: {formatDate(last.createdAt)}. </>}Listedeki veritabanları her gece yedeklenir.
       </PageHead>
       <div className="stack">
         {problem && <Notice tone="red">{problem}</Notice>}
